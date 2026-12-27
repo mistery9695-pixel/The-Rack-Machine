@@ -1,0 +1,61 @@
+name: Build Rack Machine
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux,           os: ubuntu-latest,  cmake_args: "-DCMAKE_BUILD_TYPE=Release" }
+          - { name: macOS-Universal, os: macos-latest,   cmake_args: "-DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" }
+          - { name: Windows,         os: windows-latest, cmake_args: "" }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependencias de Linux (ALSA, X11, fuentes)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libjack-jackd2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev \
+            libgl1-mesa-dev xvfb
+
+      - name: Configurar CMake
+        shell: bash
+        run: |
+          read -r -a ARGS <<< "${{ matrix.cmake_args }}"
+          cmake -S . -B build "${ARGS[@]}"
+
+      - name: Compilar
+        run: cmake --build build --config Release --parallel
+
+      - name: Prueba de humo
+        if: runner.os != 'Linux'
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Prueba de humo (Linux, con pantalla virtual)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a ctest --test-dir build -C Release --output-on-failure
+
+      - name: Empaquetar (conserva los bundles de macOS)
+        shell: bash
+        run: |
+          cd build/RackMachine_artefacts/Release
+          DIRS=""
+          for d in VST3 AU Standalone; do [ -d "$d" ] && DIRS="$DIRS $d"; done
+          OUT="$GITHUB_WORKSPACE/RackMachine-${{ matrix.name }}.zip"
+          if [ "$RUNNER_OS" = "Windows" ]; then 7z a "$OUT" $DIRS; else zip -qry "$OUT" $DIRS; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RackMachine-${{ matrix.name }}
+          path: RackMachine-${{ matrix.name }}.zip
+          if-no-files-found: error
